@@ -216,100 +216,133 @@
                     return mat2(c, -s, s, c);
                 }
 
-                // Smooth, anti-aliased multi-layer deep-space starfield (no screen-res flicker)
+                // Smooth, crisp multi-layer gravitationally lensed deep-space starfield
                 vec3 stars(in vec3 dir) {
                     vec3 col = vec3(0.0);
-                    float s = 48.0;
+                    float s = 44.0;
                     for (int i = 0; i < 3; i++) {
                         vec3 p = dir * s;
                         vec3 id = floor(p);
                         vec3 f = fract(p) - 0.5;
-                        vec3 rnd = hash33(id + float(i) * 17.3);
-                        vec3 offset = (rnd - 0.5) * 0.64;
+                        vec3 rnd = hash33(id + float(i) * 19.7);
+                        vec3 offset = (rnd - 0.5) * 0.65;
                         float d = length(f - offset);
-                        float thresh = (i == 0) ? 0.952 : ((i == 1) ? 0.962 : 0.974);
+                        float thresh = (i == 0) ? 0.942 : ((i == 1) ? 0.955 : 0.968);
                         if (rnd.z > thresh) {
-                            float size = mix(0.05, 0.135, fract(rnd.x * 13.7));
+                            float size = mix(0.042, 0.12, fract(rnd.x * 13.7));
                             float bright = smoothstep(size, 0.0, d);
-                            bright = bright * bright * mix(0.65, 2.0, fract(rnd.y * 19.1));
-                            vec3 tint = mix(vec3(1.0, 0.78, 0.56), vec3(0.75, 0.88, 1.0), rnd.x);
+                            bright = bright * bright * mix(0.65, 2.2, fract(rnd.y * 19.1));
+                            vec3 tint = mix(vec3(1.0, 0.78, 0.56), vec3(0.74, 0.88, 1.0), rnd.x);
                             col += tint * bright;
                         }
                         s *= 1.92;
                     }
-                    // Subtle warm/indigo deep-space background dust
-                    float neb = fbm(dir * 2.5 + vec3(1.2, -0.5, 0.8));
-                    vec3 bg = mix(vec3(0.007, 0.009, 0.016), vec3(0.030, 0.022, 0.018), smoothstep(0.25, 0.85, neb));
+                    // Faint warm galactic band + deep velvet cosmos
+                    float band = exp(-pow(dir.y * 2.6 + 0.35 * sin(dir.x * 2.2), 2.0));
+                    float neb = fbm(dir * 2.8 + vec3(1.2, -0.5, 0.8));
+                    vec3 bg = vec3(0.004, 0.005, 0.010)
+                            + vec3(0.022, 0.016, 0.014) * band * smoothstep(0.25, 0.85, neb);
                     return bg + col * 1.25;
                 }
 
-                // Seamless 3D Keplerian accretion disk (zero atan seam, crisp sheared plasma filaments)
-                void sampleDisk(vec3 pn, vec3 rayDir, float time, out vec3 emitCol, out float density) {
-                    emitCol = vec3(0.0);
-                    density = 0.0;
-
-                    float r = length(pn.xz);
-                    float rInner = 1.08;
-                    float rOuter = 5.85;
-                    if (r < rInner || r > rOuter) return;
-
-                    // Flared disk thickness: razor-thin near ISCO, softly thicker further out
-                    float rNorm = (r - rInner) / (rOuter - rInner);
-                    float halfH = mix(0.075, 0.29, pow(rNorm, 1.15));
-                    float yNorm = pn.y / halfH;
-                    if (abs(yNorm) > 1.85) return;
-
-                    // Smooth vertical Gaussian profile
-                    float vert = exp(-yNorm * yNorm * 3.0);
-
-                    // Smooth radial envelope (bright inner edge, gentle outer tail)
-                    float innerEdge = smoothstep(0.0, 0.065, rNorm);
-                    float outerEdge = pow(clamp(1.0 - rNorm, 0.0, 1.0), 1.45);
-                    float radial = innerEdge * outerEdge;
-
-                    // Differential Keplerian shear twist in seamless 3D Cartesian space
-                    float omega = 1.75 / (0.42 + pow(r, 1.15));
-                    float spiral = 4.6 / (0.42 + r * 0.48) - time * omega;
-                    vec2 xzRot = rot2(spiral) * pn.xz;
-                    // Domain-warped crisp plasma wisps & sheared radial rings
-                    vec3 q1 = vec3(xzRot * 1.65, pn.y * 4.0);
-                    float warp = fbm(q1);
-                    vec2 xzRot2 = rot2(spiral * 1.6 + warp * 1.15) * pn.xz;
-                    vec3 q2 = vec3(xzRot2 * 3.4, pn.y * 6.5);
-                    float fine = fbm(q2);
-
-                    // Sharp sheared Keplerian filament lanes (Interstellar-style spun plasma bands)
-                    float ringA = 0.5 + 0.5 * sin(r * 9.5 + warp * 5.2 - time * 1.2);
-                    float ringB = 0.5 + 0.5 * sin(r * 19.0 - fine * 4.0 + time * 0.7);
-                    float bands = mix(0.42, 1.35, pow(ringA, 1.35) * 0.65 + pow(ringB, 1.5) * 0.35);
-                    float wisps = mix(0.28, 1.35, smoothstep(0.20, 0.80, warp * 0.52 + fine * 0.48));
-                    float structure = wisps * bands;
-
-                    // Hot glowing inner photon-adjacent rim
-                    float innerHeat = exp(-rNorm * 7.5);
-                    density = radial * vert * (structure + innerHeat * 0.55);
-                    if (density < 1e-4) return;
-
-                    // Relativistic Doppler beaming (approaching plasma brighter & whiter, receding deeper amber)
-                    vec3 velDir = normalize(vec3(-pn.z, 0.0, pn.x));
-                    float doppler = dot(velDir, -rayDir);
-                    float beam = clamp(1.0 + doppler * (0.46 * (1.0 - 0.45 * rNorm)), 0.54, 1.58);
-
-                    // Gargantua thermal palette: incandescent white-gold core -> vivid gold/amber -> deep crimson-orange
-                    vec3 hotCore = vec3(1.0, 0.96, 0.86);
-                    vec3 midGold = vec3(1.0, 0.60, 0.18);
-                    vec3 outerRed = vec3(0.66, 0.15, 0.03);
-                    vec3 baseCol = mix(hotCore, midGold, smoothstep(0.02, 0.34, rNorm));
-                    baseCol = mix(baseCol, outerRed, smoothstep(0.30, 0.92, rNorm));
-                    // Filament heat highlights
-                    baseCol = mix(baseCol, hotCore, clamp((structure - 0.95) * 0.45, 0.0, 0.42) * (1.0 - rNorm * 0.65));
-
-                    // Boost warmth/brightness near inner edge & approaching limb
-                    float lum = mix(4.9, 1.4, pow(rNorm, 0.68)) * beam * (1.0 + innerHeat * 0.85);
-                    emitCol = baseCol * lum;
+                // Approximate Planck blackbody color (Kelvin -> linear RGB)
+                vec3 blackbody(float tempK) {
+                    float t = clamp(tempK, 1200.0, 14000.0) / 100.0;
+                    vec3 c;
+                    if (t <= 66.0) {
+                        c.r = 1.0;
+                        c.g = clamp(0.390081578769 * log(max(t, 1.0)) - 0.631841443788, 0.0, 1.0);
+                        c.b = (t <= 19.0) ? 0.0 : clamp(0.543206789110 * log(max(t - 10.0, 1.0)) - 1.19625408914, 0.0, 1.0);
+                    } else {
+                        c.r = clamp(1.29293618606 * pow(t - 60.0, -0.1332047592), 0.0, 1.0);
+                        c.g = clamp(1.12989086089 * pow(t - 60.0, -0.0755148492), 0.0, 1.0);
+                        c.b = 1.0;
+                    }
+                    return pow(c, vec3(2.2));
                 }
 
-                // ACES Filmic tone mapping (smooth highlights, no harsh clipping)
+                // Crisp Interstellar Gargantua Keplerian plasma sheet (evaluated at exact equatorial crossings)
+                void sampleDiskSheet(vec3 pos, vec3 rayDir, float time, out vec3 emitCol, out float alpha) {
+                    emitCol = vec3(0.0);
+                    alpha = 0.0;
+
+                    float r = length(pos.xz);
+                    float rIn = 2.35;
+                    float rOut = 10.8;
+                    if (r < rIn || r > rOut) return;
+
+                    float rNorm = (r - rIn) / (rOut - rIn);
+                    float innerEdge = smoothstep(0.0, 0.055, rNorm);
+                    float outerEdge = pow(clamp(1.0 - rNorm, 0.0, 1.0), 1.65);
+
+                    // Differential Keplerian shear spiral (seamless 3D rotated coords, zero atan seam)
+                    float omega = 2.2 / (0.35 + pow(r * 0.45, 1.35));
+                    float spiral = 7.2 / pow(max(r * 0.42, 0.55), 0.92) - time * omega;
+                    vec2 pRot = rot2(spiral) * pos.xz;
+
+                    // Multi-scale turbulent plasma filaments + sharp sheared concentric rings
+                    float macro = fbm(vec3(pRot * 0.62, time * 0.08));
+                    vec2 pRot2 = rot2(spiral * 1.45 + macro * 1.35) * pos.xz;
+                    float fine = fbm(vec3(pRot2 * 1.65, macro * 1.2));
+                    float micro = fbm(vec3(pRot2 * 3.8, -time * 0.05));
+
+                    // Carved dark Keplerian dust lanes between luminous spun-gold plasma ribbons
+                    float lane1 = 0.5 + 0.5 * sin(r * 4.8 + macro * 4.5 - time * 0.6);
+                    float lane2 = 0.5 + 0.5 * sin(r * 11.5 - fine * 3.8 + time * 0.35);
+                    float streaks = pow(lane1, 1.3) * 0.60 + pow(lane2, 1.6) * 0.40;
+                    float wisps = smoothstep(0.18, 0.85, macro * 0.45 + fine * 0.38 + micro * 0.17);
+
+                    // Continuous blazing inner ISCO core transitioning to sculpted swirling outer arms
+                    float coreFill = exp(-rNorm * 5.2);
+                    float density = innerEdge * outerEdge * clamp(mix(0.18, 1.35, wisps * (0.35 + 0.95 * streaks)) + coreFill * 0.72, 0.0, 1.6);
+                    if (density < 0.002) return;
+
+                    // Relativistic Doppler beaming (approaching side hotter & brighter, receding warmer amber)
+                    vec3 velDir = normalize(vec3(-pos.z, 0.0, pos.x));
+                    float vOrb = sqrt(clamp(1.0 / max(2.0 * r - 2.0, 0.6), 0.0, 0.55));
+                    float doppler = clamp(1.0 + dot(velDir, -rayDir) * vOrb * 1.45, 0.52, 1.78);
+
+                    // Gargantua thermal gradient (incandescent white-gold core -> vivid gold -> molten amber -> deep crimson)
+                    float tempK = mix(6400.0, 1950.0, pow(rNorm, 0.62)) * mix(0.84, 1.20, streaks) * pow(doppler, 0.65);
+                    vec3 col = blackbody(tempK);
+                    // Boost warm golden richness (Interstellar Gargantua look)
+                    col *= vec3(1.08, 0.98, 0.86);
+
+                    float lum = mix(6.8, 0.75, pow(rNorm, 0.75)) * pow(doppler, 1.85) * (0.55 + 0.85 * streaks + coreFill * 1.1);
+                    emitCol = col * lum * density;
+                    alpha = clamp(density * 0.88, 0.0, 0.94);
+                }
+
+                // Soft volumetric plasma atmosphere above/below the equatorial plane for true 3D thickness
+                void sampleDiskCorona(vec3 pos, vec3 rayDir, float time, out vec3 emitCol, out float density) {
+                    emitCol = vec3(0.0);
+                    density = 0.0;
+                    float r = length(pos.xz);
+                    float rIn = 2.25;
+                    float rOut = 10.4;
+                    if (r < rIn || r > rOut) return;
+
+                    float rNorm = (r - rIn) / (rOut - rIn);
+                    float halfH = mix(0.16, 0.62, pow(rNorm, 1.2));
+                    float yNorm = pos.y / halfH;
+                    if (abs(yNorm) > 1.8) return;
+
+                    float vert = exp(-yNorm * yNorm * 3.2);
+                    float radial = smoothstep(0.0, 0.08, rNorm) * pow(clamp(1.0 - rNorm, 0.0, 1.0), 1.8);
+                    float omega = 2.0 / (0.35 + pow(r * 0.45, 1.35));
+                    float spiral = 6.2 / pow(max(r * 0.42, 0.55), 0.92) - time * omega;
+                    vec2 pRot = rot2(spiral) * pos.xz;
+                    float n = fbm(vec3(pRot * 0.68, pos.y * 1.8));
+                    density = radial * vert * smoothstep(0.22, 0.88, n) * 0.48;
+                    if (density < 0.001) return;
+
+                    vec3 velDir = normalize(vec3(-pos.z, 0.0, pos.x));
+                    float doppler = clamp(1.0 + dot(velDir, -rayDir) * 0.42, 0.62, 1.48);
+                    float tempK = mix(5600.0, 1850.0, pow(rNorm, 0.65)) * pow(doppler, 0.5);
+                    emitCol = blackbody(tempK) * vec3(1.08, 0.96, 0.84) * mix(2.4, 0.45, pow(rNorm, 0.7)) * doppler;
+                }
+
+                // ACES Filmic tone mapping (cinematic highlight roll-off without clipping to flat white)
                 vec3 acesToneMap(vec3 x) {
                     const float a = 2.51;
                     const float b = 0.03;
@@ -322,80 +355,110 @@
                 vec3 Radiance(in Ray ray, float dither) {
                     if (uBlackHoleActive == 0) return stars(ray.dir);
 
-                    float sc = max(uBlackHoleRadius / 0.8, 0.001);
-                    vec3 ro = (ray.origin - uBlackHolePos) / sc;
-                    vec3 rd = normalize(ray.dir);
+                    // Exact Schwarzschild geometric units: r_s = uBlackHoleRadius
+                    // Event horizon r = 1.0, photon sphere r = 1.5, shadow apparent radius = 2.598 * r_s
+                    float rs = max(uBlackHoleRadius, 0.01);
+                    vec3 pos = (ray.origin - uBlackHolePos) / rs;
+                    vec3 vel = normalize(ray.dir);
 
-                    // Analytic entry into bounding sphere (r = 9.5 in normalized units)
-                    float boundR = 9.5;
-                    float b = dot(ro, rd);
-                    float c = dot(ro, ro) - boundR * boundR;
-                    float disc = b * b - c;
-                    if (disc < 0.0) return stars(rd);
+                    // Conserved specific angular momentum h^2 = |p x v|^2 for exact Schwarzschild null geodesic
+                    vec3 hVec = cross(pos, vel);
+                    float h2 = dot(hVec, hVec);
 
-                    float tStart = max(0.0, -b - sqrt(disc));
-                    vec3 pos = ro + rd * tStart;
+                    // Jump straight to bounding sphere (r = 16.0 r_s) if camera is outside
+                    float boundR = 16.0;
+                    float startR = length(pos);
+                    if (startR > boundR) {
+                        float b = dot(pos, vel);
+                        float c = dot(pos, pos) - boundR * boundR;
+                        float disc = b * b - c;
+                        if (disc < 0.0) return stars(vel);
+                        float tStart = max(0.0, -b - sqrt(disc));
+                        pos += vel * tStart;
+                    }
 
-                    // Subtle blue-noise-like initial phase offset only (eliminates banding without grain)
-                    pos += rd * (dither * 0.06);
+                    // Gentle blue-noise-like initial phase dither for volumetric corona only
+                    pos += vel * (dither * 0.06);
 
                     vec3 accum = vec3(0.0);
                     float trans = 1.0;
                     bool hitHorizon = false;
                     float minDist = 100.0;
+                    float diskTime = uTime * 0.42;
 
-                    for (int i = 0; i < 112; i++) {
-                        if (trans < 0.004) break;
+                    for (int i = 0; i < 128; i++) {
+                        if (trans < 0.005) break;
                         float r2 = dot(pos, pos);
                         float dist = sqrt(r2);
                         minDist = min(minDist, dist);
 
-                        // Event horizon capture
-                        if (dist < 0.82) {
+                        // Event horizon capture (r <= 1.0 r_s)
+                        if (dist <= 1.015) {
                             hitHorizon = true;
                             break;
                         }
-                        // Escaped bounding sphere cleanly after passing near center
-                        if (dist > boundR + 0.5 && dot(pos, rd) > 0.0) break;
+                        // Escaped gravity well cleanly
+                        if (dist > boundR + 1.5 && dot(pos, vel) > 0.0) break;
 
-                        // Adaptive step size: fine inside disk slab & photon sphere, fast in empty space
-                        float yDist = abs(pos.y);
-                        float nearDisk = smoothstep(0.65, 0.18, yDist) * smoothstep(6.2, 5.2, dist);
-                        float nearHole = smoothstep(2.6, 1.0, dist);
-                        float detail = max(nearDisk, nearHole);
-                        float ds = mix(clamp(0.14 + 0.045 * dist, 0.14, 0.42), clamp(0.048 + 0.03 * yDist, 0.048, 0.105), detail);
+                        // Adaptive step: tiny near photon sphere (r = 1.5) & equatorial disk, fast far out
+                        float ds = clamp(0.075 * dist, 0.055, 0.48);
+                        if (abs(pos.y) < 0.9 && dist < 11.2) {
+                            ds = min(ds, clamp(0.06 + 0.16 * abs(pos.y), 0.06, 0.22));
+                        }
 
-                        // Midpoint-corrected gravitational deflection for clean circular photon ring
-                        vec3 accel1 = -pos * (0.52 / (r2 * dist + 1e-4));
-                        vec3 midPos = pos + rd * (ds * 0.5);
+                        // Exact Schwarzschild geodesic RK2 midpoint integration: d^2p/dl^2 = -1.5 * h^2 * p / r^5
+                        vec3 prevPos = pos;
+                        vec3 prevVel = vel;
+                        float invR5 = 1.0 / (r2 * r2 * dist + 1e-5);
+                        vec3 acc1 = (-1.5 * h2 * invR5) * pos;
+
+                        vec3 midPos = pos + vel * (0.5 * ds);
+                        vec3 midVel = vel + acc1 * (0.5 * ds);
                         float mr2 = dot(midPos, midPos);
-                        vec3 accel2 = -midPos * (0.52 / (mr2 * sqrt(mr2) + 1e-4));
+                        float mDist = sqrt(mr2);
+                        float mInvR5 = 1.0 / (mr2 * mr2 * mDist + 1e-5);
+                        vec3 acc2 = (-1.5 * h2 * mInvR5) * midPos;
 
-                        // Sample accretion volume at step midpoint
-                        if (yDist < 0.72 && dist > 1.02 && dist < 5.75) {
-                            vec3 emitCol;
-                            float den;
-                            sampleDisk(midPos, rd, uTime * 0.35, emitCol, den);
-                            if (den > 1e-4) {
-                                // Unconditionally stable analytical Beer-Lambert integration
-                                float sigmaA = den * 1.15 * ds;
-                                float stepTrans = exp(-sigmaA);
-                                float integ = (sigmaA > 1e-4) ? ((1.0 - stepTrans) / sigmaA) : 1.0;
-                                accum += trans * emitCol * den * ds * integ;
-                                trans *= stepTrans;
+                        pos = prevPos + midVel * ds;
+                        vel = prevVel + acc2 * ds;
+
+                        // 1) Exact analytic equatorial-plane crossing (infinite sharpness on primary disk + lensed arches + photon ring!)
+                        if (prevPos.y * pos.y <= 0.0) {
+                            float denom = abs(prevPos.y) + abs(pos.y);
+                            float frac = (denom > 1e-6) ? (abs(prevPos.y) / denom) : 0.5;
+                            vec3 hitPos = mix(prevPos, pos, frac);
+                            vec3 hitDir = normalize(mix(prevVel, vel, frac));
+                            vec3 sheetEmit;
+                            float sheetAlpha;
+                            sampleDiskSheet(hitPos, hitDir, diskTime, sheetEmit, sheetAlpha);
+                            if (sheetAlpha > 0.001) {
+                                accum += trans * sheetEmit;
+                                trans *= (1.0 - sheetAlpha);
                             }
                         }
 
-                        rd = normalize(rd + accel2 * ds);
-                        pos += rd * ds;
+                        // 2) Soft 3D volumetric corona/haze around disk plane for real 3D thickness
+                        if (abs(midPos.y) < 1.05 && mDist > 2.15 && mDist < 10.6) {
+                            vec3 corEmit;
+                            float corDen;
+                            sampleDiskCorona(midPos, normalize(midVel), diskTime, corEmit, corDen);
+                            if (corDen > 0.001) {
+                                float sigmaA = corDen * 0.65 * ds;
+                                float stepTrans = exp(-sigmaA);
+                                float integ = (sigmaA > 1e-4) ? ((1.0 - stepTrans) / sigmaA) : 1.0;
+                                accum += trans * corEmit * corDen * ds * integ;
+                                trans *= stepTrans;
+                            }
+                        }
                     }
 
-                    // Delicate razor-thin Einstein / photon-ring grazing glow right outside the shadow
-                    float photonRing = exp(-pow((minDist - 0.93) / 0.048, 2.0)) * smoothstep(0.81, 0.90, minDist);
-                    accum += vec3(1.0, 0.86, 0.58) * photonRing * 0.24 * trans;
-
-                    if (hitHorizon) return accum;
-                    return accum + stars(rd) * trans;
+                    // Subtle relativistic optical glow hugging the critical photon sphere (only on escaping grazing rays)
+                    if (!hitHorizon) {
+                        float graze = exp(-pow((minDist - 1.52) / 0.14, 2.0));
+                        accum += vec3(1.0, 0.78, 0.44) * graze * 0.22 * trans;
+                        return accum + stars(normalize(vel)) * trans;
+                    }
+                    return accum;
                 }
 
                 void main() {
@@ -406,7 +469,6 @@
 
                     for (int i = 0; i < 2; i++) {
                         if (i >= spp) break;
-                        // Deterministic sub-pixel tent offset when 2x SSAA is active
                         vec2 sub = (spp == 1) ? vec2(0.0) : ((i == 0) ? vec2(-0.25, 0.25) : vec2(0.25, -0.25));
                         vec2 uv = (gl_FragCoord.xy + sub - 0.5 * uResolution.xy) / uResolution.y;
                         vec3 dir = normalize(uv.x * uCameraRight + uv.y * uCameraUp + uCameraDir * (0.5 / tanHalfFov));
@@ -414,9 +476,9 @@
                     }
                     col /= float(spp);
 
-                    // ACES Filmic tone mapping + gentle gamma lift for silky dark roll-off
-                    col = acesToneMap(col * 1.12);
-                    col = pow(col, vec3(0.92));
+                    // ACES Filmic tone mapping + sRGB gamma output
+                    col = acesToneMap(col * 0.92);
+                    col = pow(col, vec3(1.0 / 2.2));
                     gl_FragColor = vec4(col, 1.0);
                 }
             `
@@ -446,7 +508,7 @@
         document.body.appendChild(stats.dom);
 
         const bgScene = new THREE.Scene(), mainScene = new THREE.Scene(), cameraObj = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
-        cameraObj.position.set(24, 18, 24);
+        cameraObj.position.set(24, 9.5, 24);
 
         const rendererObj = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
         const targetDPR = Math.min(window.devicePixelRatio || 1, 1.75);
@@ -656,12 +718,12 @@
                 void main() {
                     vec4 texColor = texture2D(uTexture, gl_PointCoord);
                     if (texColor.a < 0.05) discard;
-                    gl_FragColor = vec4(vColor, vAlpha * texColor.a * 0.42); // Soft luminous cosmic dust
+                    gl_FragColor = vec4(vColor, vAlpha * texColor.a * 0.65); // Luminous orbital dust sparks
                 }
             `
         };
 
-        const dustCount = 6500;
+        const dustCount = 12000;
         const dustGeoObj = new THREE.BufferGeometry();
         const dustPos = new Float32Array(dustCount * 3);
         const dustCol = new Float32Array(dustCount * 3);
