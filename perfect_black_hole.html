@@ -130,7 +130,7 @@
         </div>
         
         <div class="stats-panel">
-            <div class="stats-row"><span>Schwarzschild Radius ($r_s$):</span> <span id="radiusVal" class="highlight">2.00</span></div>
+            <div class="stats-row"><span>Schwarzschild Radius (r<sub>s</sub>):</span> <span id="radiusVal" class="highlight">2.00</span></div>
             <div class="stats-row"><span>Active Voxels:</span> <span id="voxelCount" class="highlight">0</span></div>
             <div style="text-align: center; margin-top: 10px; font-size: 0.7rem; opacity: 0.6;">Drag sliders to view decay lines</div>
         </div>
@@ -162,71 +162,262 @@
             },
             vertexShader: `void main() { gl_Position = vec4(position, 1.0); }`,
             fragmentShader: `
+                precision highp float;
                 uniform float uTime; uniform vec2 uResolution; uniform vec3 uCameraPos; uniform vec3 uCameraDir;
                 uniform vec3 uCameraUp; uniform vec3 uCameraRight; uniform float uFov;
                 uniform vec3 uBlackHolePos; uniform float uBlackHoleRadius; uniform int uBlackHoleActive; uniform int uSPP;
-                float seed; float rnd() { return fract(sin(seed++)*43758.5453123); }
-                #define PI 3.1415926
-                #define TWO_PI 6.2831852
-                #define IN_RANGE(x,a,b) (((x) > (a)) && ((x) < (b)))
+
+                #define PI 3.14159265359
+                #define TWO_PI 6.28318530718
+
                 struct Ray { vec3 origin; vec3 dir; };
-                void cartesianToSpherical(in vec3 xyz, out float rho, out float phi, out float theta) {
-                    rho = sqrt(dot(xyz,xyz)); phi = asin(xyz.y / rho); theta = atan(xyz.z, xyz.x);
+
+                // Interleaved Gradient Noise (Jorge Jimenez) — smooth blue-noise-like screen dither
+                float ign(vec2 p) {
+                    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
                 }
-                float hash_noise(vec3 p) { p = fract(p * 0.3183 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+
+                float hash31(vec3 p) {
+                    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+                    p += dot(p, p.yxz + 33.33);
+                    return fract((p.x + p.y) * p.z);
+                }
+
+                vec3 hash33(vec3 p) {
+                    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+                    p += dot(p, p.yxz + 33.33);
+                    return fract((p.xxy + p.yxx) * p.zyx);
+                }
+
                 float noise(in vec3 x) {
-                    vec3 i = floor(x), f = fract(x); f = f*f*(3.0-2.0*f);
-                    return -1.0 + 2.0 * mix(mix(mix(hash_noise(i+vec3(0,0,0)),hash_noise(i+vec3(1,0,0)),f.x),mix(hash_noise(i+vec3(0,1,0)),hash_noise(i+vec3(1,1,0)),f.x),f.y),mix(mix(hash_noise(i+vec3(0,0,1)),hash_noise(i+vec3(1,0,1)),f.x),mix(hash_noise(i+vec3(0,1,1)),hash_noise(i+vec3(1,1,1)),f.x),f.y),f.z);
+                    vec3 i = floor(x);
+                    vec3 f = fract(x);
+                    f = f * f * (3.0 - 2.0 * f);
+                    return mix(
+                        mix(mix(hash31(i + vec3(0,0,0)), hash31(i + vec3(1,0,0)), f.x),
+                            mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), f.x), f.y),
+                        mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x),
+                            mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y), f.z);
                 }
-                float map5(in vec3 p) {
-                    vec3 q = p; float f = 0.5*noise(q); q *= 2.02; f += 0.25*noise(q); q *= 2.03; f += 0.125*noise(q);
-                    return clamp(1.5 - p.y - 2.0 + 1.75 * f, 0.0, 1.0);
-                }
-                vec3 stars(in vec3 p) {
-                    float res = uResolution.x * .85 * uFov;
-                    vec3 c = vec3(0.);
-                    for (float i=0.;i<3.;i++) {
-                        vec3 q = fract(p*(.15*res))-0.5; float rn = fract(sin(dot(floor(p*(.15*res)), vec3(12.98,78.23,45.1)))*43758.5);
-                        if(rn < 0.005+i*0.01) c += (1.0-smoothstep(-0.2,0.4,length(q))) * mix(vec3(1,0.8,0.6),vec3(0.8,0.9,1),rn*10.0);
-                        p *= 1.15;
+
+                float fbm(in vec3 p) {
+                    float v = 0.0;
+                    float a = 0.5;
+                    for (int i = 0; i < 4; i++) {
+                        v += a * noise(p);
+                        p = p * 2.03 + vec3(13.7, 7.1, 19.3);
+                        a *= 0.5;
                     }
-                    return c*c*1.5;
+                    return v;
                 }
-                void getCloud(vec3 p, float time, float sc, out vec4 col, out float den) {
-                    vec3 pn = p / sc; float d = length(pn);
-                    if(d < 0.8) { den = 0.0; } else {
-                        float r, p, t; cartesianToSpherical(pn, r, p, t); r = (r - 0.9)/5.1;
-                        if(!IN_RANGE(pn.y, -0.15, 0.15) || !IN_RANGE(r, 0.0, 1.0)) { den = 0.0; } else {
-                            den = mix(r*5.0, 1.0-(r-0.2)/(0.8*r), r>0.2) * mix(pn.y*6.0+1.0, 1.0-(pn.y-0.07)*6.0, pn.y>0.07) * map5((vec3(sqrt(r)*(r*r),-0.02*(pn.y+0.15)/0.3,t/TWO_PI)+vec3(time*0.5,0,time*r*0.1))*100.0);
-                            col = 5.0 * mix(vec4(1,0.9,0.4,r*den), vec4(1,0.3,0.1,r*den), r);
+
+                mat2 rot2(float a) {
+                    float c = cos(a), s = sin(a);
+                    return mat2(c, -s, s, c);
+                }
+
+                // Smooth, anti-aliased multi-layer deep-space starfield (no screen-res flicker)
+                vec3 stars(in vec3 dir) {
+                    vec3 col = vec3(0.0);
+                    float s = 48.0;
+                    for (int i = 0; i < 3; i++) {
+                        vec3 p = dir * s;
+                        vec3 id = floor(p);
+                        vec3 f = fract(p) - 0.5;
+                        vec3 rnd = hash33(id + float(i) * 17.3);
+                        vec3 offset = (rnd - 0.5) * 0.64;
+                        float d = length(f - offset);
+                        float thresh = (i == 0) ? 0.952 : ((i == 1) ? 0.962 : 0.974);
+                        if (rnd.z > thresh) {
+                            float size = mix(0.05, 0.135, fract(rnd.x * 13.7));
+                            float bright = smoothstep(size, 0.0, d);
+                            bright = bright * bright * mix(0.65, 2.0, fract(rnd.y * 19.1));
+                            vec3 tint = mix(vec3(1.0, 0.78, 0.56), vec3(0.75, 0.88, 1.0), rnd.x);
+                            col += tint * bright;
                         }
+                        s *= 1.92;
                     }
+                    // Subtle warm/indigo deep-space background dust
+                    float neb = fbm(dir * 2.5 + vec3(1.2, -0.5, 0.8));
+                    vec3 bg = mix(vec3(0.007, 0.009, 0.016), vec3(0.030, 0.022, 0.018), smoothstep(0.25, 0.85, neb));
+                    return bg + col * 1.25;
                 }
-                vec4 Radiance(in Ray ray) {
-                    if (uBlackHoleActive == 0) return vec4(mix(vec3(0.01),vec3(0.05),noise(ray.dir*3.0)*0.5+0.5)+stars(ray.dir)*2.0, 1.0);
-                    vec4 sum = vec4(0); float sc = max(uBlackHoleRadius/0.8, 0.001), ms = mix(0.35, 0.45, rnd())*sc;
-                    vec3 ro = ray.origin - uBlackHolePos; float b = dot(ro, ray.dir), br = uBlackHoleRadius*9.0, c = dot(ro,ro)-(br*br), h = b*b-c, mStart = h>0.0 ? max(0.0,-b-sqrt(h)) : 0.0;
-                    Ray cur = Ray(ray.origin + ray.dir*mStart, ray.dir); float tr = 1.0; bool hit = false;
-                    for(int i=0; i<40; i++) {
-                        if (tr < 1e-3) break; vec3 p = cur.origin - uBlackHolePos;
-                        if (dot(p,p) < (0.8*sc)*(0.8*sc)) { hit = true; break; }
-                        float d; vec4 rc; getCloud(p, uTime*0.1, sc, rc, d); rc *= ms;
-                        float tau = d * (1.0-rc.w) * ms; tr *= exp(-tau); sum += tr*d*rc;
-                        cur.dir = normalize(cur.dir + ms * (normalize(-p) * (0.5*sc / dot(p,p))));
-                        cur.origin += cur.dir * ms;
+
+                // Seamless 3D Keplerian accretion disk (zero atan seam, crisp sheared plasma filaments)
+                void sampleDisk(vec3 pn, vec3 rayDir, float time, out vec3 emitCol, out float density) {
+                    emitCol = vec3(0.0);
+                    density = 0.0;
+
+                    float r = length(pn.xz);
+                    float rInner = 1.08;
+                    float rOuter = 5.85;
+                    if (r < rInner || r > rOuter) return;
+
+                    // Flared disk thickness: razor-thin near ISCO, softly thicker further out
+                    float rNorm = (r - rInner) / (rOuter - rInner);
+                    float halfH = mix(0.075, 0.29, pow(rNorm, 1.15));
+                    float yNorm = pn.y / halfH;
+                    if (abs(yNorm) > 1.85) return;
+
+                    // Smooth vertical Gaussian profile
+                    float vert = exp(-yNorm * yNorm * 3.0);
+
+                    // Smooth radial envelope (bright inner edge, gentle outer tail)
+                    float innerEdge = smoothstep(0.0, 0.065, rNorm);
+                    float outerEdge = pow(clamp(1.0 - rNorm, 0.0, 1.0), 1.45);
+                    float radial = innerEdge * outerEdge;
+
+                    // Differential Keplerian shear twist in seamless 3D Cartesian space
+                    float omega = 1.75 / (0.42 + pow(r, 1.15));
+                    float spiral = 4.6 / (0.42 + r * 0.48) - time * omega;
+                    vec2 xzRot = rot2(spiral) * pn.xz;
+                    // Domain-warped crisp plasma wisps & sheared radial rings
+                    vec3 q1 = vec3(xzRot * 1.65, pn.y * 4.0);
+                    float warp = fbm(q1);
+                    vec2 xzRot2 = rot2(spiral * 1.6 + warp * 1.15) * pn.xz;
+                    vec3 q2 = vec3(xzRot2 * 3.4, pn.y * 6.5);
+                    float fine = fbm(q2);
+
+                    // Sharp sheared Keplerian filament lanes (Interstellar-style spun plasma bands)
+                    float ringA = 0.5 + 0.5 * sin(r * 9.5 + warp * 5.2 - time * 1.2);
+                    float ringB = 0.5 + 0.5 * sin(r * 19.0 - fine * 4.0 + time * 0.7);
+                    float bands = mix(0.42, 1.35, pow(ringA, 1.35) * 0.65 + pow(ringB, 1.5) * 0.35);
+                    float wisps = mix(0.28, 1.35, smoothstep(0.20, 0.80, warp * 0.52 + fine * 0.48));
+                    float structure = wisps * bands;
+
+                    // Hot glowing inner photon-adjacent rim
+                    float innerHeat = exp(-rNorm * 7.5);
+                    density = radial * vert * (structure + innerHeat * 0.55);
+                    if (density < 1e-4) return;
+
+                    // Relativistic Doppler beaming (approaching plasma brighter & whiter, receding deeper amber)
+                    vec3 velDir = normalize(vec3(-pn.z, 0.0, pn.x));
+                    float doppler = dot(velDir, -rayDir);
+                    float beam = clamp(1.0 + doppler * (0.46 * (1.0 - 0.45 * rNorm)), 0.54, 1.58);
+
+                    // Gargantua thermal palette: incandescent white-gold core -> vivid gold/amber -> deep crimson-orange
+                    vec3 hotCore = vec3(1.0, 0.96, 0.86);
+                    vec3 midGold = vec3(1.0, 0.60, 0.18);
+                    vec3 outerRed = vec3(0.66, 0.15, 0.03);
+                    vec3 baseCol = mix(hotCore, midGold, smoothstep(0.02, 0.34, rNorm));
+                    baseCol = mix(baseCol, outerRed, smoothstep(0.30, 0.92, rNorm));
+                    // Filament heat highlights
+                    baseCol = mix(baseCol, hotCore, clamp((structure - 0.95) * 0.45, 0.0, 0.42) * (1.0 - rNorm * 0.65));
+
+                    // Boost warmth/brightness near inner edge & approaching limb
+                    float lum = mix(4.9, 1.4, pow(rNorm, 0.68)) * beam * (1.0 + innerHeat * 0.85);
+                    emitCol = baseCol * lum;
+                }
+
+                // ACES Filmic tone mapping (smooth highlights, no harsh clipping)
+                vec3 acesToneMap(vec3 x) {
+                    const float a = 2.51;
+                    const float b = 0.03;
+                    const float c = 2.43;
+                    const float d = 0.59;
+                    const float e = 0.14;
+                    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+                }
+
+                vec3 Radiance(in Ray ray, float dither) {
+                    if (uBlackHoleActive == 0) return stars(ray.dir);
+
+                    float sc = max(uBlackHoleRadius / 0.8, 0.001);
+                    vec3 ro = (ray.origin - uBlackHolePos) / sc;
+                    vec3 rd = normalize(ray.dir);
+
+                    // Analytic entry into bounding sphere (r = 9.5 in normalized units)
+                    float boundR = 9.5;
+                    float b = dot(ro, rd);
+                    float c = dot(ro, ro) - boundR * boundR;
+                    float disc = b * b - c;
+                    if (disc < 0.0) return stars(rd);
+
+                    float tStart = max(0.0, -b - sqrt(disc));
+                    vec3 pos = ro + rd * tStart;
+
+                    // Subtle blue-noise-like initial phase offset only (eliminates banding without grain)
+                    pos += rd * (dither * 0.06);
+
+                    vec3 accum = vec3(0.0);
+                    float trans = 1.0;
+                    bool hitHorizon = false;
+                    float minDist = 100.0;
+
+                    for (int i = 0; i < 112; i++) {
+                        if (trans < 0.004) break;
+                        float r2 = dot(pos, pos);
+                        float dist = sqrt(r2);
+                        minDist = min(minDist, dist);
+
+                        // Event horizon capture
+                        if (dist < 0.82) {
+                            hitHorizon = true;
+                            break;
+                        }
+                        // Escaped bounding sphere cleanly after passing near center
+                        if (dist > boundR + 0.5 && dot(pos, rd) > 0.0) break;
+
+                        // Adaptive step size: fine inside disk slab & photon sphere, fast in empty space
+                        float yDist = abs(pos.y);
+                        float nearDisk = smoothstep(0.65, 0.18, yDist) * smoothstep(6.2, 5.2, dist);
+                        float nearHole = smoothstep(2.6, 1.0, dist);
+                        float detail = max(nearDisk, nearHole);
+                        float ds = mix(clamp(0.14 + 0.045 * dist, 0.14, 0.42), clamp(0.048 + 0.03 * yDist, 0.048, 0.105), detail);
+
+                        // Midpoint-corrected gravitational deflection for clean circular photon ring
+                        vec3 accel1 = -pos * (0.52 / (r2 * dist + 1e-4));
+                        vec3 midPos = pos + rd * (ds * 0.5);
+                        float mr2 = dot(midPos, midPos);
+                        vec3 accel2 = -midPos * (0.52 / (mr2 * sqrt(mr2) + 1e-4));
+
+                        // Sample accretion volume at step midpoint
+                        if (yDist < 0.72 && dist > 1.02 && dist < 5.75) {
+                            vec3 emitCol;
+                            float den;
+                            sampleDisk(midPos, rd, uTime * 0.35, emitCol, den);
+                            if (den > 1e-4) {
+                                // Unconditionally stable analytical Beer-Lambert integration
+                                float sigmaA = den * 1.15 * ds;
+                                float stepTrans = exp(-sigmaA);
+                                float integ = (sigmaA > 1e-4) ? ((1.0 - stepTrans) / sigmaA) : 1.0;
+                                accum += trans * emitCol * den * ds * integ;
+                                trans *= stepTrans;
+                            }
+                        }
+
+                        rd = normalize(rd + accel2 * ds);
+                        pos += rd * ds;
                     }
-                    if (hit) return vec4(sum.xyz, 1.0);
-                    return clamp(vec4((mix(vec3(0.01),vec3(0.05),noise(cur.dir*3.0)*0.5+0.5)+stars(cur.dir)*2.0)*tr + sum.xyz, 1.0), 0.0, 1.0);
+
+                    // Delicate razor-thin Einstein / photon-ring grazing glow right outside the shadow
+                    float photonRing = exp(-pow((minDist - 0.93) / 0.048, 2.0)) * smoothstep(0.81, 0.90, minDist);
+                    accum += vec3(1.0, 0.86, 0.58) * photonRing * 0.24 * trans;
+
+                    if (hitHorizon) return accum;
+                    return accum + stars(rd) * trans;
                 }
+
                 void main() {
-                    seed = uTime + uResolution.y * gl_FragCoord.x / uResolution.x + gl_FragCoord.y / uResolution.y;
-                    vec4 col = vec4(0);
-                    for(int i=0; i<4; i++){
-                        if (i >= uSPP) break; 
-                        vec2 uv = (gl_FragCoord.xy + vec2(rnd(), rnd()) - 0.5 * uResolution.xy) / uResolution.y;
-                        col += Radiance(Ray(uCameraPos, normalize(uv.x * uCameraRight + uv.y * uCameraUp + uCameraDir * (0.5 / tan(uFov / 2.0)))));
+                    float dither = ign(gl_FragCoord.xy);
+                    vec3 col = vec3(0.0);
+                    float tanHalfFov = tan(uFov * 0.5);
+                    int spp = (uSPP > 1) ? 2 : 1;
+
+                    for (int i = 0; i < 2; i++) {
+                        if (i >= spp) break;
+                        // Deterministic sub-pixel tent offset when 2x SSAA is active
+                        vec2 sub = (spp == 1) ? vec2(0.0) : ((i == 0) ? vec2(-0.25, 0.25) : vec2(0.25, -0.25));
+                        vec2 uv = (gl_FragCoord.xy + sub - 0.5 * uResolution.xy) / uResolution.y;
+                        vec3 dir = normalize(uv.x * uCameraRight + uv.y * uCameraUp + uCameraDir * (0.5 / tanHalfFov));
+                        col += Radiance(Ray(uCameraPos, dir), fract(dither + float(i) * 0.5));
                     }
-                    gl_FragColor = vec4(1.0 - exp(-(col.rgb/float(uSPP)) * 1.5), 1.0);
+                    col /= float(spp);
+
+                    // ACES Filmic tone mapping + gentle gamma lift for silky dark roll-off
+                    col = acesToneMap(col * 1.12);
+                    col = pow(col, vec3(0.92));
+                    gl_FragColor = vec4(col, 1.0);
                 }
             `
         };
@@ -257,8 +448,12 @@
         const bgScene = new THREE.Scene(), mainScene = new THREE.Scene(), cameraObj = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
         cameraObj.position.set(24, 18, 24);
 
-        const rendererObj = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: "high-performance" });
-        rendererObj.setSize(window.innerWidth, window.innerHeight); rendererObj.setPixelRatio(1.0); rendererObj.autoClear = false;
+        const rendererObj = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+        const targetDPR = Math.min(window.devicePixelRatio || 1, 1.75);
+        rendererObj.setPixelRatio(targetDPR);
+        rendererObj.setSize(window.innerWidth, window.innerHeight);
+        rendererObj.autoClear = false;
+        const drawBufSize = new THREE.Vector2();
         document.getElementById('canvas-container').appendChild(rendererObj.domElement);
 
         const controlsObj = new THREE.OrbitControls(cameraObj, rendererObj.domElement);
@@ -278,8 +473,15 @@
         mainScene.add(maskMeshObj);
 
         const pointTex = (() => {
-            const canvas = document.createElement('canvas'); canvas.width = 32; canvas.height = 32;
-            const ctx = canvas.getContext('2d'); ctx.beginPath(); ctx.arc(16, 16, 14, 0, 2 * Math.PI, false); ctx.fillStyle = 'white'; ctx.fill();
+            const canvas = document.createElement('canvas'); canvas.width = 64; canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 30);
+            grad.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+            grad.addColorStop(0.35, 'rgba(255,255,255,0.65)');
+            grad.addColorStop(0.7, 'rgba(255,255,255,0.18)');
+            grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 64, 64);
             return new THREE.CanvasTexture(canvas);
         })();
 
@@ -433,8 +635,8 @@
                     vec4 mvPosition = modelViewMatrix * vec4(newPos, 1.0);
                     gl_Position = projectionMatrix * mvPosition;
                     
-                    // Scale point size based on depth and base size
-                    gl_PointSize = aSize * (15.0 / -mvPosition.z);
+                    // Scale point size based on depth and base size (DPR-scaled, softly attenuated)
+                    gl_PointSize = clamp(aSize * (16.0 / -mvPosition.z), 1.5, 10.0);
                     
                     // Gradients for inner and outer borders
                     float edgeFade = smoothstep(25.0, 14.0, r); // Fade out to space gently
@@ -454,12 +656,12 @@
                 void main() {
                     vec4 texColor = texture2D(uTexture, gl_PointCoord);
                     if (texColor.a < 0.05) discard;
-                    gl_FragColor = vec4(vColor, vAlpha * texColor.a * 0.85); // 0.85 max alpha
+                    gl_FragColor = vec4(vColor, vAlpha * texColor.a * 0.42); // Soft luminous cosmic dust
                 }
             `
         };
 
-        const dustCount = 15000;
+        const dustCount = 6500;
         const dustGeoObj = new THREE.BufferGeometry();
         const dustPos = new Float32Array(dustCount * 3);
         const dustCol = new Float32Array(dustCount * 3);
@@ -603,7 +805,12 @@
 
         document.querySelectorAll('input, select').forEach(el => el.addEventListener('input', syncUI));
         syncUI(); updateGizmos();
-        window.onresize = () => { cameraObj.aspect = window.innerWidth / window.innerHeight; cameraObj.updateProjectionMatrix(); rendererObj.setSize(window.innerWidth, window.innerHeight); };
+        window.onresize = () => {
+            cameraObj.aspect = window.innerWidth / window.innerHeight;
+            cameraObj.updateProjectionMatrix();
+            rendererObj.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+            rendererObj.setSize(window.innerWidth, window.innerHeight);
+        };
 
         const clockObj = new THREE.Clock();
         function animate() {
@@ -629,7 +836,8 @@
             updateGravity(m, rH, massPos, gridOffset);
             const e = cameraObj.matrixWorld.elements;
             raymarchMat.uniforms.uTime.value = customTime * 0.5;
-            raymarchMat.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+            rendererObj.getDrawingBufferSize(drawBufSize);
+            raymarchMat.uniforms.uResolution.value.copy(drawBufSize);
             raymarchMat.uniforms.uCameraPos.value.copy(cameraObj.position);
             raymarchMat.uniforms.uCameraDir.value.set(-e[8], -e[9], -e[10]).normalize();
             raymarchMat.uniforms.uCameraUp.value.set(e[4], e[5], e[6]).normalize();
