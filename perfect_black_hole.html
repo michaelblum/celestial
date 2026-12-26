@@ -261,85 +261,162 @@
                     return pow(c, vec3(2.2));
                 }
 
-                // Crisp Interstellar Gargantua Keplerian plasma sheet (evaluated at exact equatorial crossings)
+                // Fast 3D ridged/billowing FBM for violent volumetric plasma clouds
+                float fbmCloud(in vec3 p) {
+                    float v = 0.0;
+                    float a = 0.52;
+                    for (int i = 0; i < 4; i++) {
+                        v += a * noise(p);
+                        p = vec3(
+                            0.80 * p.x + 0.60 * p.z,
+                            p.y * 1.12 + 7.3,
+                           -0.60 * p.x + 0.80 * p.z
+                        ) * 2.04;
+                        a *= 0.50;
+                    }
+                    return v;
+                }
+
+                // Evaluates 3D billowing Keplerian cloud density at any 3D point (r, y, phi)
+                float evalCloudDensity(vec3 pos, float time, out float rNorm, out float turbVal) {
+                    float r = length(pos.xz);
+                    float rIn = 2.25;
+                    float rOut = 11.4;
+                    rNorm = clamp((r - rIn) / (rOut - rIn), 0.0, 1.0);
+                    turbVal = 0.0;
+                    if (r < rIn || r > rOut) return 0.0;
+
+                    // Generous 3D storm-cloud thickness flaring outward from inner ISCO
+                    float baseH = mix(0.24, 1.18, pow(rNorm, 0.78));
+                    if (abs(pos.y) > baseH * 2.1) return 0.0;
+
+                    // Seamless Keplerian spiral twist in 3D Cartesian coordinates (zero atan seam)
+                    float omega = 2.05 / (0.38 + pow(r * 0.44, 1.32));
+                    float spiral = 7.4 / pow(max(r * 0.42, 0.55), 0.90) - time * omega;
+                    vec2 pRot = rot2(spiral) * pos.xz;
+
+                    // Macro billowing cloud towers + domain-warped violent turbulence
+                    vec3 qMacro = vec3(pRot * 0.52, pos.y * 1.15);
+                    float macro = fbmCloud(qMacro);
+
+                    // Undulating cloud tops & bellies so edge-on silhouette looks like violent storm clouds!
+                    float heightWarp = (macro - 0.45) * baseH * 0.85;
+                    float yEff = (pos.y - heightWarp * 0.55) / (baseH * mix(0.75, 1.35, macro));
+                    if (abs(yEff) > 1.75) return 0.0;
+
+                    vec2 pRotFine = rot2(spiral * 1.35 + macro * 1.4) * pos.xz;
+                    vec3 qFine = vec3(pRotFine * 1.38, pos.y * 2.35 + macro * 1.6);
+                    float fine = fbmCloud(qFine);
+
+                    // Swirling concentric sheared arms carved by dark turbulent canyons
+                    float arms = 0.5 + 0.5 * sin(r * 3.8 + macro * 5.2 - time * 0.55);
+                    float billows = smoothstep(0.24, 0.86, macro * 0.56 + fine * 0.44);
+                    // Vertical billow profile: dense turbulent core with boiling cloud crests
+                    float vert = exp(-yEff * yEff * 2.15) * (1.0 - smoothstep(1.05, 1.75, abs(yEff)));
+
+                    float innerFade = smoothstep(0.0, 0.075, rNorm);
+                    float outerFade = pow(clamp(1.0 - rNorm, 0.0, 1.0), 1.35);
+                    float coreFill = exp(-rNorm * 4.5) * 0.55;
+
+                    turbVal = clamp(billows * mix(0.45, 1.35, pow(arms, 1.25)), 0.0, 1.5);
+                    float den = innerFade * outerFade * vert * (turbVal * 1.45 + coreFill);
+                    return den;
+                }
+
+                // Subtle razor-bright inner ISCO fire sheet to preserve sharp relativistic photon ring
                 void sampleDiskSheet(vec3 pos, vec3 rayDir, float time, out vec3 emitCol, out float alpha) {
                     emitCol = vec3(0.0);
                     alpha = 0.0;
-
                     float r = length(pos.xz);
-                    float rIn = 2.35;
-                    float rOut = 10.8;
+                    float rIn = 2.30;
+                    float rOut = 9.5;
                     if (r < rIn || r > rOut) return;
 
                     float rNorm = (r - rIn) / (rOut - rIn);
-                    float innerEdge = smoothstep(0.0, 0.055, rNorm);
-                    float outerEdge = pow(clamp(1.0 - rNorm, 0.0, 1.0), 1.65);
+                    float innerEdge = smoothstep(0.0, 0.05, rNorm);
+                    float outerEdge = pow(clamp(1.0 - rNorm, 0.0, 1.0), 2.4);
 
-                    // Differential Keplerian shear spiral (seamless 3D rotated coords, zero atan seam)
-                    float omega = 2.2 / (0.35 + pow(r * 0.45, 1.35));
-                    float spiral = 7.2 / pow(max(r * 0.42, 0.55), 0.92) - time * omega;
+                    float omega = 2.15 / (0.35 + pow(r * 0.45, 1.35));
+                    float spiral = 7.4 / pow(max(r * 0.42, 0.55), 0.90) - time * omega;
                     vec2 pRot = rot2(spiral) * pos.xz;
+                    float n = fbm(vec3(pRot * 1.15, time * 0.06));
+                    float lanes = 0.5 + 0.5 * sin(r * 6.5 + n * 4.2 - time * 0.5);
+                    float coreBoost = exp(-rNorm * 5.0);
 
-                    // Multi-scale turbulent plasma filaments + sharp sheared concentric rings
-                    float macro = fbm(vec3(pRot * 0.62, time * 0.08));
-                    vec2 pRot2 = rot2(spiral * 1.45 + macro * 1.35) * pos.xz;
-                    float fine = fbm(vec3(pRot2 * 1.65, macro * 1.2));
-                    float micro = fbm(vec3(pRot2 * 3.8, -time * 0.05));
+                    float den = innerEdge * outerEdge * (coreBoost * 0.85 + smoothstep(0.32, 0.88, n) * lanes * 0.35);
+                    if (den < 0.002) return;
 
-                    // Carved dark Keplerian dust lanes between luminous spun-gold plasma ribbons
-                    float lane1 = 0.5 + 0.5 * sin(r * 4.8 + macro * 4.5 - time * 0.6);
-                    float lane2 = 0.5 + 0.5 * sin(r * 11.5 - fine * 3.8 + time * 0.35);
-                    float streaks = pow(lane1, 1.3) * 0.60 + pow(lane2, 1.6) * 0.40;
-                    float wisps = smoothstep(0.18, 0.85, macro * 0.45 + fine * 0.38 + micro * 0.17);
+                    vec3 velDir = normalize(vec3(-pos.z, 0.0, pos.x));
+                    float vOrb = sqrt(clamp(1.0 / max(2.0 * r - 2.0, 0.6), 0.0, 0.55));
+                    float doppler = clamp(1.0 + dot(velDir, -rayDir) * vOrb * 1.4, 0.55, 1.72);
 
-                    // Continuous blazing inner ISCO core transitioning to sculpted swirling outer arms
-                    float coreFill = exp(-rNorm * 5.2);
-                    float density = innerEdge * outerEdge * clamp(mix(0.18, 1.35, wisps * (0.35 + 0.95 * streaks)) + coreFill * 0.72, 0.0, 1.6);
-                    if (density < 0.002) return;
+                    float tempK = mix(6800.0, 2300.0, pow(rNorm, 0.65)) * pow(doppler, 0.6);
+                    emitCol = blackbody(tempK) * vec3(1.08, 0.98, 0.86) * mix(4.2, 0.55, rNorm) * pow(doppler, 1.6) * den;
+                    alpha = clamp(den * 0.45, 0.0, 0.55);
+                }
 
-                    // Relativistic Doppler beaming (approaching side hotter & brighter, receding warmer amber)
+                // Fast 2-octave volumetric shadow density (4x faster inward self-shadowing!)
+                float evalCloudShadow(vec3 pos, float time) {
+                    float r = length(pos.xz);
+                    float rIn = 2.25;
+                    float rOut = 11.4;
+                    if (r < rIn || r > rOut) return 0.0;
+                    float rNorm = (r - rIn) / (rOut - rIn);
+                    float baseH = mix(0.24, 1.18, pow(rNorm, 0.78));
+                    if (abs(pos.y) > baseH * 1.9) return 0.0;
+                    float omega = 2.05 / (0.38 + pow(r * 0.44, 1.32));
+                    float spiral = 7.4 / pow(max(r * 0.42, 0.55), 0.90) - time * omega;
+                    vec2 pRot = rot2(spiral) * pos.xz;
+                    vec3 q = vec3(pRot * 0.52, pos.y * 1.15);
+                    float m = 0.65 * noise(q) + 0.35 * noise(q * 2.05 + vec3(7.3, 3.1, 5.7));
+                    float yEff = pos.y / (baseH * mix(0.75, 1.35, m));
+                    float vert = exp(-yEff * yEff * 2.1);
+                    float rad = smoothstep(0.0, 0.08, rNorm) * pow(clamp(1.0 - rNorm, 0.0, 1.0), 1.35);
+                    return rad * vert * smoothstep(0.22, 0.85, m) * 1.35;
+                }
+
+                // True 3D violent storm-cloud volumetric shading with inward self-shadowing from blazing core
+                void sampleDiskVolume(vec3 pos, vec3 rayDir, float time, out vec3 emitCol, out float density, out float sigmaA) {
+                    emitCol = vec3(0.0);
+                    density = 0.0;
+                    sigmaA = 0.0;
+
+                    float rNorm, turbVal;
+                    float den = evalCloudDensity(pos, time, rNorm, turbVal);
+                    if (den < 0.0025) return;
+
+                    // Fast 2-tap inward self-shadowing toward blazing inner accretion core!
+                    // Creates real dark turbulent cloud bellies backlit by incandescent molten gold!
+                    float r = length(pos.xz);
+                    vec3 toCore = normalize(vec3(-pos.x, -pos.y * 0.35, -pos.z));
+                    float occ1 = evalCloudShadow(pos + toCore * 0.65, time);
+                    float occ2 = evalCloudShadow(pos + toCore * 1.55 + vec3(0.0, -sign(pos.y) * 0.14, 0.0), time);
+                    // Optical depth between this cloud parcel and the blazing inner fire
+                    float shadowTau = (occ1 * 0.65 + occ2 * 1.05) * mix(0.70, 2.65, rNorm);
+                    float tShadow = exp(-shadowTau);
+
+                    // Henyey-Greenstein forward-scattering silver lining when looking edge-on toward core!
+                    float cosPhase = dot(toCore, -rayDir);
+                    float silverLining = pow(clamp(0.5 + 0.5 * cosPhase, 0.0, 1.0), 3.0) * 0.65;
+
+                    // Relativistic Doppler beaming
                     vec3 velDir = normalize(vec3(-pos.z, 0.0, pos.x));
                     float vOrb = sqrt(clamp(1.0 / max(2.0 * r - 2.0, 0.6), 0.0, 0.55));
                     float doppler = clamp(1.0 + dot(velDir, -rayDir) * vOrb * 1.45, 0.52, 1.78);
 
-                    // Gargantua thermal gradient (incandescent white-gold core -> vivid gold -> molten amber -> deep crimson)
-                    float tempK = mix(6400.0, 1950.0, pow(rNorm, 0.62)) * mix(0.84, 1.20, streaks) * pow(doppler, 0.65);
-                    vec3 col = blackbody(tempK);
-                    // Boost warm golden richness (Interstellar Gargantua look)
-                    col *= vec3(1.08, 0.98, 0.86);
+                    // Thermal temperature: core-lit cloud crests blaze white-gold; shadowed cloud bellies smolder dark ember crimson!
+                    float litFactor = mix(0.16, 1.0, tShadow) + silverLining * tShadow;
+                    float tempK = mix(6400.0, 1650.0, pow(rNorm, 0.60)) * mix(0.68, 1.16, tShadow) * pow(doppler, 0.62);
+                    vec3 col = blackbody(tempK) * vec3(1.10, 0.96, 0.82);
 
-                    float lum = mix(6.8, 0.75, pow(rNorm, 0.75)) * pow(doppler, 1.85) * (0.55 + 0.85 * streaks + coreFill * 1.1);
-                    emitCol = col * lum * density;
-                    alpha = clamp(density * 0.88, 0.0, 0.94);
-                }
+                    // Core-adjacent inner rim always glows fiercely; outer billowing clouds show stark light/shadow drama
+                    float innerFire = exp(-rNorm * 4.8);
+                    float lum = mix(6.2, 1.15, pow(rNorm, 0.68)) * (litFactor + innerFire * 0.95) * pow(doppler, 1.75);
 
-                // Soft volumetric plasma atmosphere above/below the equatorial plane for true 3D thickness
-                void sampleDiskCorona(vec3 pos, vec3 rayDir, float time, out vec3 emitCol, out float density) {
-                    emitCol = vec3(0.0);
-                    density = 0.0;
-                    float r = length(pos.xz);
-                    float rIn = 2.25;
-                    float rOut = 10.4;
-                    if (r < rIn || r > rOut) return;
-
-                    float rNorm = (r - rIn) / (rOut - rIn);
-                    float halfH = mix(0.16, 0.62, pow(rNorm, 1.2));
-                    float yNorm = pos.y / halfH;
-                    if (abs(yNorm) > 1.8) return;
-
-                    float vert = exp(-yNorm * yNorm * 3.2);
-                    float radial = smoothstep(0.0, 0.08, rNorm) * pow(clamp(1.0 - rNorm, 0.0, 1.0), 1.8);
-                    float omega = 2.0 / (0.35 + pow(r * 0.45, 1.35));
-                    float spiral = 6.2 / pow(max(r * 0.42, 0.55), 0.92) - time * omega;
-                    vec2 pRot = rot2(spiral) * pos.xz;
-                    float n = fbm(vec3(pRot * 0.68, pos.y * 1.8));
-                    density = radial * vert * smoothstep(0.22, 0.88, n) * 0.48;
-                    if (density < 0.001) return;
-
-                    vec3 velDir = normalize(vec3(-pos.z, 0.0, pos.x));
-                    float doppler = clamp(1.0 + dot(velDir, -rayDir) * 0.42, 0.62, 1.48);
-                    float tempK = mix(5600.0, 1850.0, pow(rNorm, 0.65)) * pow(doppler, 0.5);
-                    emitCol = blackbody(tempK) * vec3(1.08, 0.96, 0.84) * mix(2.4, 0.45, pow(rNorm, 0.7)) * doppler;
+                    density = den;
+                    emitCol = col * lum * (0.65 + 0.55 * turbVal);
+                    // High absorption in outer dust clouds creates thick dark silhouettes edge-on!
+                    sigmaA = den * mix(1.15, 2.65, rNorm);
                 }
 
                 // ACES Filmic tone mapping (cinematic highlight roll-off without clipping to flat white)
@@ -365,8 +442,8 @@
                     vec3 hVec = cross(pos, vel);
                     float h2 = dot(hVec, hVec);
 
-                    // Jump straight to bounding sphere (r = 16.0 r_s) if camera is outside
-                    float boundR = 16.0;
+                    // Jump straight to bounding sphere (r = 16.5 r_s) if camera is outside
+                    float boundR = 16.5;
                     float startR = length(pos);
                     if (startR > boundR) {
                         float b = dot(pos, vel);
@@ -377,8 +454,8 @@
                         pos += vel * tStart;
                     }
 
-                    // Gentle blue-noise-like initial phase dither for volumetric corona only
-                    pos += vel * (dither * 0.06);
+                    // Interleaved Gradient Noise initial phase offset (eliminates slicing bands with zero grain)
+                    pos += vel * (dither * 0.10);
 
                     vec3 accum = vec3(0.0);
                     float trans = 1.0;
@@ -387,7 +464,7 @@
                     float diskTime = uTime * 0.42;
 
                     for (int i = 0; i < 128; i++) {
-                        if (trans < 0.005) break;
+                        if (trans < 0.008) break;
                         float r2 = dot(pos, pos);
                         float dist = sqrt(r2);
                         minDist = min(minDist, dist);
@@ -400,10 +477,10 @@
                         // Escaped gravity well cleanly
                         if (dist > boundR + 1.5 && dot(pos, vel) > 0.0) break;
 
-                        // Adaptive step: tiny near photon sphere (r = 1.5) & equatorial disk, fast far out
-                        float ds = clamp(0.075 * dist, 0.055, 0.48);
-                        if (abs(pos.y) < 0.9 && dist < 11.2) {
-                            ds = min(ds, clamp(0.06 + 0.16 * abs(pos.y), 0.06, 0.22));
+                        // Adaptive step: fine through the billowing 3D cloud slab & photon sphere, fast in empty space
+                        float ds = clamp(0.08 * dist, 0.06, 0.48);
+                        if (abs(pos.y) < 1.85 && dist < 11.8) {
+                            ds = min(ds, clamp(0.11 + 0.07 * abs(pos.y), 0.11, 0.24));
                         }
 
                         // Exact Schwarzschild geodesic RK2 midpoint integration: d^2p/dl^2 = -1.5 * h^2 * p / r^5
@@ -422,7 +499,21 @@
                         pos = prevPos + midVel * ds;
                         vel = prevVel + acc2 * ds;
 
-                        // 1) Exact analytic equatorial-plane crossing (infinite sharpness on primary disk + lensed arches + photon ring!)
+                        // 1) True 3D violent billowing cloud volume with inward self-shadowing
+                        if (abs(midPos.y) < 2.2 && mDist > 2.2 && mDist < 11.5) {
+                            vec3 volEmit;
+                            float volDen, volAbs;
+                            sampleDiskVolume(midPos, normalize(midVel), diskTime, volEmit, volDen, volAbs);
+                            if (volDen > 0.002) {
+                                float tau = volAbs * ds;
+                                float stepTrans = exp(-tau);
+                                float integ = (tau > 1e-4) ? ((1.0 - stepTrans) / tau) : 1.0;
+                                accum += trans * volEmit * volDen * ds * integ;
+                                trans *= stepTrans;
+                            }
+                        }
+
+                        // 2) Crisp inner ISCO incandescent sheet crossing (reinforces razor-sharp photon ring!)
                         if (prevPos.y * pos.y <= 0.0) {
                             float denom = abs(prevPos.y) + abs(pos.y);
                             float frac = (denom > 1e-6) ? (abs(prevPos.y) / denom) : 0.5;
@@ -436,26 +527,12 @@
                                 trans *= (1.0 - sheetAlpha);
                             }
                         }
-
-                        // 2) Soft 3D volumetric corona/haze around disk plane for real 3D thickness
-                        if (abs(midPos.y) < 1.05 && mDist > 2.15 && mDist < 10.6) {
-                            vec3 corEmit;
-                            float corDen;
-                            sampleDiskCorona(midPos, normalize(midVel), diskTime, corEmit, corDen);
-                            if (corDen > 0.001) {
-                                float sigmaA = corDen * 0.65 * ds;
-                                float stepTrans = exp(-sigmaA);
-                                float integ = (sigmaA > 1e-4) ? ((1.0 - stepTrans) / sigmaA) : 1.0;
-                                accum += trans * corEmit * corDen * ds * integ;
-                                trans *= stepTrans;
-                            }
-                        }
                     }
 
-                    // Subtle relativistic optical glow hugging the critical photon sphere (only on escaping grazing rays)
+                    // Subtle relativistic optical glow hugging the critical photon sphere
                     if (!hitHorizon) {
-                        float graze = exp(-pow((minDist - 1.52) / 0.14, 2.0));
-                        accum += vec3(1.0, 0.78, 0.44) * graze * 0.22 * trans;
+                        float graze = exp(-pow((minDist - 1.52) / 0.13, 2.0));
+                        accum += vec3(1.0, 0.78, 0.44) * graze * 0.24 * trans;
                         return accum + stars(normalize(vel)) * trans;
                     }
                     return accum;
@@ -859,7 +936,7 @@
             pointCloudObj.material.opacity = opac * 2.0;
 
             gridMeshObj.visible = (ui.renderMode.value === 'wireframe'); pointCloudObj.visible = (ui.renderMode.value === 'points');
-            raymarchMat.uniforms.uSPP.value = (ui.blackHoleToggle.checked && ui.renderMode.value === 'none') ? 2 : 1;
+            raymarchMat.uniforms.uSPP.value = 1;
             raymarchMat.uniforms.uBlackHoleActive.value = ui.blackHoleToggle.checked ? 1 : 0;
             
             // Don't auto-update gizmos text here to avoid overriding active drags, just let updateGizmos handle it
